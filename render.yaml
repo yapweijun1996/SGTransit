@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: sgtransit-backend
+    runtime: docker
+    region: singapore
+    plan: free
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 8787
+      - key: ONEMAP_BASE_URL
+        value: https://www.onemap.gov.sg
+      - key: LTA_ACCOUNT_KEY_HEADER
+        value: AccountKey
+      # Keep secrets as environment variables in Render dashboard:
+      # - ONEMAP_API_EMAIL
+      # - ONEMAP_API_PASSWORD
+      # - LTA_BUS_ARRIVAL_URL
+      # - LTA_ACCOUNT_KEY
+    dockerfilePath: server/Dockerfile

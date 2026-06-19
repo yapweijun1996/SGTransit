@@ -1,0 +1,69 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v4
+
+      - name: Ensure site entrypoint exists
+        run: |
+          if [ ! -f index.html ]; then
+            cat > index.html <<'EOF'
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SG Transit</title>
+  </head>
+  <body>
+    <h1>SG Transit</h1>
+    <p>Setup complete. Add your app files to this repository and the Pages deployment will auto-update.</p>
+  </body>
+</html>
+EOF
+          fi
+
+      - name: Inject backend API base when available
+        env:
+          SGTRANSIT_API_BASE: ${{ vars.SGTRANSIT_API_BASE }}
+        run: |
+          if [ -n "${SGTRANSIT_API_BASE}" ]; then
+            perl -i -pe "s#(window\\.\\__SGTRANSIT_API_BASE__\\s*=)\\s*'[^']*';#\${1} '${SGTRANSIT_API_BASE}';#" index.html
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4

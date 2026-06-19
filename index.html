@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SGTransit</title>
+    <script>
+      // Optional: set this when hosting frontend on a fixed domain.
+      // Example: "https://sgtransit-backend.onrender.com"
+      window.__SGTRANSIT_API_BASE__ = '';
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      body {
+        margin: 0;
+        font-family: Arial, Helvetica, sans-serif;
+        background: linear-gradient(135deg, #eef3ff 0%, #f5f0ff 100%);
+        min-height: 100vh;
+        color: #111827;
+      }
+      .container {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 2rem 1rem 3rem;
+      }
+      h1 {
+        color: #0c4a6e;
+        margin: 0 0 0.5rem;
+      }
+      .card {
+        background: rgba(255, 255, 255, 0.95);
+        border: 1px solid #dbeafe;
+        border-radius: 12px;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+        padding: 1rem;
+      }
+      .grid {
+        display: grid;
+        gap: 0.75rem;
+      }
+      .row {
+        display: grid;
+        gap: 0.5rem;
+      }
+      .row label {
+        font-size: 0.95rem;
+        font-weight: 600;
+      }
+      input, select, button, textarea {
+        font: inherit;
+        border-radius: 8px;
+        border: 1px solid #cbd5e1;
+        padding: 0.65rem;
+      }
+      button {
+        cursor: pointer;
+        background: #1d4ed8;
+        color: #fff;
+        border: none;
+        font-weight: 700;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      .hint {
+        color: #475569;
+        margin-bottom: 1rem;
+      }
+      .status {
+        margin-top: 0.75rem;
+        font-size: 0.95rem;
+      }
+      .error {
+        color: #b91c1c;
+      }
+      .route {
+        margin-top: 1rem;
+        border-top: 1px solid #e2e8f0;
+        padding-top: 0.75rem;
+      }
+      .meta {
+        display: grid;
+        gap: 0.4rem;
+      }
+      .step {
+        border-left: 3px solid #60a5fa;
+        padding-left: 0.75rem;
+        margin: 0.55rem 0;
+      }
+      .json {
+        background: #f8fafc;
+        border: 1px dashed #cbd5e1;
+        border-radius: 8px;
+        padding: 0.7rem;
+        white-space: pre-wrap;
+        font-size: 0.8rem;
+      }
+      .pill {
+        display: inline-block;
+        background: #dbeafe;
+        color: #1e3a8a;
+        border-radius: 999px;
+        padding: 0.2rem 0.6rem;
+        margin-right: 0.35rem;
+        margin-bottom: 0.35rem;
+      }
+      .small {
+        color: #475569;
+        font-size: 0.9rem;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h1>SGTransit</h1>
+      <p class="hint">
+        MVP: 输入起点和终点，自动执行 OneMap 文本解析与公交优先路线候选。后端可部署到任意可访问地址。
+      </p>
+
+      <div class="card">
+        <div class="grid" id="form">
+          <div class="row">
+            <label for="fromInput">From</label>
+            <input id="fromInput" placeholder="Aperia Mall" />
+          </div>
+          <div class="row">
+            <label for="toInput">To</label>
+            <input id="toInput" placeholder="The Working Capitol, 1 Keong Saik Road" />
+          </div>
+          <div class="row">
+            <label for="modeSelect">Route Preference</label>
+            <select id="modeSelect">
+              <option value="bus_first">Bus-first (fallback to Transit)</option>
+              <option value="transit">Transit</option>
+              <option value="bus">Bus only</option>
+              <option value="rail">Rail only</option>
+            </select>
+          </div>
+          <div class="row" id="backendRow">
+            <label for="apiBaseInput">Backend API Base</label>
+            <input id="apiBaseInput" placeholder="http://localhost:8787 (开发环境)" />
+            <div class="small">
+              若你已将代理部署到线上，在这里填写完整 URL；当前环境为空时默认不发送请求。
+            </div>
+          </div>
+          <button id="planButton">Plan route</button>
+        </div>
+
+        <div class="status" id="status"></div>
+
+        <section class="route" id="routeSection" hidden>
+          <h2 id="routeTitle"></h2>
+          <div class="meta" id="routeMeta"></div>
+          <div id="routePills"></div>
+          <p id="routeSummary"></p>
+          <div id="steps"></div>
+          <h3>Response</h3>
+          <div class="json" id="raw"></div>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const fromInput = document.getElementById('fromInput');
+      const toInput = document.getElementById('toInput');
+      const modeSelect = document.getElementById('modeSelect');
+      const apiBaseInput = document.getElementById('apiBaseInput');
+      const planButton = document.getElementById('planButton');
+      const statusEl = document.getElementById('status');
+      const routeSection = document.getElementById('routeSection');
+      const routeTitle = document.getElementById('routeTitle');
+      const routeMeta = document.getElementById('routeMeta');
+      const routePills = document.getElementById('routePills');
+      const routeSummary = document.getElementById('routeSummary');
+      const stepsEl = document.getElementById('steps');
+      const rawEl = document.getElementById('raw');
+
+      const defaultApiBase = (() => {
+        const qs = new URLSearchParams(location.search);
+        const injected = typeof window.__SGTRANSIT_API_BASE__ === 'string'
+          ? window.__SGTRANSIT_API_BASE__.trim()
+          : '';
+        const fromQuery = qs.get('api')?.trim() || '';
+
+        if (injected) {
+          return injected;
+        }
+
+        if (fromQuery) return fromQuery;
+        if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+          return 'http://localhost:8787';
+        }
+        return '';
+      })();
+      apiBaseInput.value = defaultApiBase;
+
+      const setStatus = (text, isError = false) => {
+        statusEl.textContent = text;
+        statusEl.className = 'status' + (isError ? ' error' : '');
+      };
+
+      const fmtMinutes = (sec = 0) => {
+        const minutes = Math.round(sec / 60);
+        return `${minutes} min (${sec} sec)`;
+      };
+
+      const cleanMode = (mode) => {
+        if (!mode) return 'UNKNOWN';
+        return String(mode).toUpperCase().replace('_', '-');
+      };
+
+      const ensureBackend = () => {
+        const base = apiBaseInput.value.trim().replace(/\/$/, '');
+        if (!base) {
+          setStatus('尚未设置可访问的 API Base，无法发送请求。发布页面请将后台地址放在 ?api= 里。', true);
+          return '';
+        }
+        return base;
+      };
+
+      const fetchSearch = async (apiBase, q) => {
+        const res = await fetch(`${apiBase}/api/search?query=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `search failed (${res.status})`);
+        }
+        if (!Array.isArray(data.results) || !data.results.length) {
+          throw new Error('No geocode result');
+        }
+        return data.results[0];
+      };
+
+      const fetchRoute = async (apiBase, payload) => {
+        const query = new URLSearchParams(payload);
+        const res = await fetch(`${apiBase}/api/route?${query.toString()}`);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `route failed (${res.status})`);
+        }
+        return data;
+      };
+
+      const renderSteps = (steps = []) => {
+        if (!steps.length) {
+          stepsEl.innerHTML = '<p>无详细分段。</p>';
+          return;
+        }
+
+        stepsEl.innerHTML = steps
+          .map((step) => {
+            const mode = cleanMode(step.mode);
+            const detail = [];
+            if (step.road) detail.push(step.road);
+            if (step.distanceMeters) detail.push(`${step.distanceMeters} m`);
+            if (step.durationSeconds) detail.push(fmtMinutes(step.durationSeconds));
+            if (step.location) detail.push(step.location);
+
+            return `<div class="step"><strong>[${mode}]</strong> ${step.instruction || ''}<div class="small">${detail.join(' · ')}</div></div>`;
+          })
+          .join('');
+      };
+
+      const renderResult = (payload) => {
+        routeSection.hidden = false;
+        const route = payload.route;
+        const tried = Array.isArray(payload.modeTried) ? payload.modeTried.map(cleanMode).join(' → ') : 'N/A';
+
+        routeTitle.textContent = `Plan result (${cleanMode(route.mode)})`;
+        routeMeta.innerHTML = `
+          <div>Total time: <strong>${fmtMinutes(route.totalTimeSeconds)}</strong></div>
+          <div>Walking distance: <strong>${route.walkingDistanceMeters || 0} m</strong></div>
+          <div>Route distance: <strong>${route.routeDistanceMeters || 0} m</strong></div>
+          <div>Board at: <strong>${route.boardAt || 'N/A'}</strong></div>
+          <div>Alight at: <strong>${route.alightAt || 'N/A'}</strong></div>
+          <div>Modes tried: <strong>${tried}</strong></div>
+        `;
+
+        routePills.innerHTML = '';
+        if (route.maxWalkDistanceMeters) {
+          const p = document.createElement('span');
+          p.className = 'pill';
+          p.textContent = `maxWalkDistance ${route.maxWalkDistanceMeters}m`;
+          routePills.appendChild(p);
+        }
+        if (route.summary) {
+          const q = document.createElement('span');
+          q.className = 'pill';
+          q.textContent = route.summary;
+          routePills.appendChild(q);
+        }
+
+        routeSummary.textContent = route.explanation || '';
+        renderSteps(route.steps);
+        rawEl.textContent = JSON.stringify(payload, null, 2);
+      };
+
+      planButton.addEventListener('click', async () => {
+        const fromText = fromInput.value.trim();
+        const toText = toInput.value.trim();
+        if (!fromText || !toText) {
+          setStatus('请先填写 From 与 To', true);
+          return;
+        }
+
+        const apiBase = ensureBackend();
+        if (!apiBase) return;
+
+        planButton.disabled = true;
+        routeSection.hidden = true;
+        setStatus('正在解析地址...');
+        try {
+          const [fromPoint, toPoint] = await Promise.all([
+            fetchSearch(apiBase, fromText),
+            fetchSearch(apiBase, toText),
+          ]);
+
+          setStatus('正在计算公交优先路径...');
+          const payload = await fetchRoute(apiBase, {
+            startLat: fromPoint.latitude,
+            startLng: fromPoint.longitude,
+            endLat: toPoint.latitude,
+            endLng: toPoint.longitude,
+            mode: modeSelect.value,
+          });
+
+          renderResult(payload);
+          setStatus('已生成行程。');
+        } catch (err) {
+          setStatus(`请求失败：${err.message}`, true);
+          routeSection.hidden = true;
+        } finally {
+          planButton.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>
