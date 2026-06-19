@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SGTransit Demo — A to B on the map</title>
+
+    <!-- Leaflet map library (free, from CDN) -->
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
+
+    <style>
+      :root { color-scheme: light; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: Arial, Helvetica, sans-serif;
+        background: linear-gradient(135deg, #eef3ff 0%, #f5f0ff 100%);
+        color: #111827;
+      }
+      .container { max-width: 1040px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+      h1 { color: #0c4a6e; margin: 0 0 0.25rem; }
+      .hint { color: #475569; margin: 0 0 1rem; }
+      .card {
+        background: rgba(255, 255, 255, 0.96);
+        border: 1px solid #dbeafe;
+        border-radius: 12px;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+        padding: 1rem;
+        margin-bottom: 1rem;
+      }
+      .form { display: grid; gap: 0.75rem; grid-template-columns: 1fr 1fr auto; align-items: end; }
+      @media (max-width: 720px) { .form { grid-template-columns: 1fr; } }
+      .row { display: grid; gap: 0.35rem; }
+      label { font-size: 0.9rem; font-weight: 600; }
+      input, select, button {
+        font: inherit; border-radius: 8px; border: 1px solid #cbd5e1; padding: 0.65rem;
+      }
+      button {
+        cursor: pointer; background: #1d4ed8; color: #fff; border: none; font-weight: 700;
+      }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      .status { margin-top: 0.6rem; font-size: 0.95rem; min-height: 1.2em; }
+      .error { color: #b91c1c; }
+      #map { height: 460px; border-radius: 12px; border: 1px solid #dbeafe; }
+      .meta { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0.25rem 0 0.75rem; }
+      .meta b { color: #0c4a6e; }
+      .step {
+        border-left: 3px solid #60a5fa; padding: 0.1rem 0 0.1rem 0.75rem; margin: 0.5rem 0;
+      }
+      .step .small { color: #475569; font-size: 0.85rem; }
+      .legend { font-size: 0.85rem; color: #475569; margin-top: 0.5rem; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h1>SGTransit Demo</h1>
+      <p class="hint">
+        输入起点 A 与终点 B，点 “Show the way”，地图会画出路线并列出转向步骤。<br />
+        无需后端、无需密钥，使用免费公开服务（OpenStreetMap + OSRM，仅道路路线）。
+      </p>
+
+      <div class="card">
+        <div class="form">
+          <div class="row">
+            <label for="fromInput">A · From</label>
+            <input id="fromInput" value="Aperia Mall, Singapore" />
+          </div>
+          <div class="row">
+            <label for="toInput">B · To</label>
+            <input id="toInput" value="1 Keong Saik Road, Singapore" />
+          </div>
+          <div class="row">
+            <label for="modeSelect">Mode</label>
+            <select id="modeSelect">
+              <option value="transit">Public transit · bus/MRT (OneMap)</option>
+              <option value="driving">Driving (road)</option>
+              <option value="foot">Walking</option>
+              <option value="bike">Cycling</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row" id="apiRow" style="margin-top: 0.75rem">
+          <label for="apiBaseInput">Backend API base (for Public transit)</label>
+          <input id="apiBaseInput" placeholder="http://localhost:8787 or https://your-app.onrender.com" />
+          <div class="small" style="color: #475569; font-size: 0.85rem">
+            公交（bus/MRT）模式需要你的 OneMap 后端地址；其他模式用免费 OSRM，无需填。
+          </div>
+        </div>
+
+        <div style="margin-top: 0.75rem">
+          <button id="goButton">Show the way</button>
+        </div>
+        <div class="status" id="status"></div>
+      </div>
+
+      <div class="card">
+        <div class="meta" id="meta"></div>
+        <div id="map"></div>
+        <div class="legend">🟢 A = start &nbsp;&nbsp; 🔴 B = destination &nbsp;&nbsp; 蓝线 = route</div>
+      </div>
+
+      <div class="card" id="stepsCard" hidden>
+        <h3 style="margin-top: 0">Steps</h3>
+        <div id="steps"></div>
+      </div>
+    </div>
+
+    <script>
+      // ---- Free public endpoints (no API key needed) ----
+      const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+      const OSRM = 'https://router.project-osrm.org/route/v1';
+
+      // ---- DOM refs ----
+      const fromInput = document.getElementById('fromInput');
+      const toInput = document.getElementById('toInput');
+      const modeSelect = document.getElementById('modeSelect');
+      const goButton = document.getElementById('goButton');
+      const statusEl = document.getElementById('status');
+      const metaEl = document.getElementById('meta');
+      const stepsCard = document.getElementById('stepsCard');
+      const stepsEl = document.getElementById('steps');
+
+      // ---- Map setup (centered on Singapore) ----
+      const map = L.map('map').setView([1.3521, 103.8198], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '© OpenStreetMap contributors',
+      }).addTo(map);
+
+      let routeLayer = null; // current drawn route + markers, so we can clear it
+
+      const setStatus = (text, isError = false) => {
+        statusEl.textContent = text;
+        statusEl.className = 'status' + (isError ? ' error' : '');
+      };
+
+      const fmtDuration = (sec = 0) => {
+        const m = Math.round(sec / 60);
+        if (m < 60) return `${m} min`;
+        return `${Math.floor(m / 60)} h ${m % 60} min`;
+      };
+      const fmtDistance = (m = 0) =>
+        m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`;
+
+      // Escape any text that comes from the backend / geocoder before putting it
+      // into innerHTML — prevents DOM XSS if a response (or a crafted ?api=) returns markup.
+      const esc = (v) =>
+        String(v == null ? '' : v).replace(/[&<>"']/g, (c) =>
+          ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])
+        );
+
+      // Geocode one text query -> {lat, lon, label} using Nominatim (Singapore only).
+      async function geocode(query) {
+        const url =
+          `${NOMINATIM}?format=json&limit=1&countrycodes=sg&q=${encodeURIComponent(query)}`;
+        const res = await fetch(url, { headers: { Accept: 'application/json' } });
+        if (!res.ok) throw new Error(`geocode failed (${res.status})`);
+        const data = await res.json();
+        if (!Array.isArray(data) || !data.length) {
+          throw new Error(`找不到地点：“${query}”`);
+        }
+        const hit = data[0];
+        return { lat: Number(hit.lat), lon: Number(hit.lon), label: hit.display_name };
+      }
+
+      // Get a route between two points from OSRM. Returns geometry + summary + steps.
+      async function getRoute(a, b, mode) {
+        const url =
+          `${OSRM}/${mode}/${a.lon},${a.lat};${b.lon},${b.lat}` +
+          `?overview=full&geometries=geojson&steps=true`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
+          throw new Error(data.message || '无法计算这两点之间的路线');
+        }
+        return data.routes[0];
+      }
+
+      // ---- Public transit via the OneMap backend (server/server.js) ----
+      const apiBaseInput = document.getElementById('apiBaseInput');
+      const apiRow = document.getElementById('apiRow');
+      const MODE_COLORS = {
+        WALK: '#64748b', BUS: '#16a34a', SUBWAY: '#7c3aed',
+        RAIL: '#7c3aed', TRAM: '#0891b2',
+      };
+
+      const apiBase = () => apiBaseInput.value.trim().replace(/\/$/, '');
+
+      async function backendSearch(base, q) {
+        const res = await fetch(`${base}/api/search?query=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `search failed (${res.status})`);
+        if (!Array.isArray(data.results) || !data.results.length) {
+          throw new Error(`找不到地点：“${q}”`);
+        }
+        const r = data.results[0];
+        return { lat: Number(r.latitude), lon: Number(r.longitude), label: r.label || q };
+      }
+
+      async function backendRoute(base, a, b) {
+        const qs = new URLSearchParams({
+          startLat: a.lat, startLng: a.lon, endLat: b.lat, endLng: b.lon, mode: 'bus_first',
+        });
+        const res = await fetch(`${base}/api/route?${qs.toString()}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `route failed (${res.status})`);
+        return data;
+      }
+
+      function renderTransit(payload, aPoint, bPoint) {
+        if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+        const route = payload.route || {};
+        const steps = Array.isArray(route.steps) ? route.steps : [];
+        const layers = [];
+        let allPts = [];
+
+        // One colored polyline per leg (walk = dashed grey, bus = green, MRT = purple).
+        steps.forEach((s) => {
+          const pts = Array.isArray(s.path) ? s.path : [];
+          if (pts.length < 2) return;
+          allPts = allPts.concat(pts);
+          const color = MODE_COLORS[s.mode] || '#1d4ed8';
+          const isWalk = s.mode === 'WALK';
+          layers.push(
+            L.polyline(pts, {
+              color, weight: isWalk ? 4 : 6, opacity: 0.9,
+              dashArray: isWalk ? '4 8' : null,
+            })
+          );
+        });
+
+        const start = [aPoint.lat, aPoint.lon];
+        const end = [bPoint.lat, bPoint.lon];
+        layers.push(
+          L.circleMarker(start, { radius: 9, color: '#15803d', fillColor: '#22c55e', fillOpacity: 1 })
+            .bindPopup(`A · ${aPoint.label}`)
+        );
+        layers.push(
+          L.circleMarker(end, { radius: 9, color: '#b91c1c', fillColor: '#ef4444', fillOpacity: 1 })
+            .bindPopup(`B · ${bPoint.label}`)
+        );
+
+        routeLayer = L.layerGroup(layers).addTo(map);
+        const bounds = L.latLngBounds(allPts.concat([start, end]));
+        map.fitBounds(bounds, { padding: [40, 40] });
+
+        metaEl.innerHTML = `
+          <span>Time: <b>${fmtDuration(route.totalTimeSeconds)}</b></span>
+          <span>Walk: <b>${fmtDistance(route.walkingDistanceMeters)}</b></span>
+          <span>Transfers: <b>${esc(route.transfers != null ? route.transfers : 0)}</b></span>
+          ${route.fare ? `<span>Fare: <b>~$${esc(route.fare)}</b></span>` : ''}
+          <span>Board: <b>${esc(route.boardAt || '-')}</b></span>
+          <span>Alight: <b>${esc(route.alightAt || '-')}</b></span>
+        `;
+
+        stepsCard.hidden = steps.length === 0;
+        stepsEl.innerHTML = steps
+          .map((s) => {
+            const color = MODE_COLORS[s.mode] || '#1d4ed8';
+            const detail = [];
+            if (s.line) detail.push(`#${esc(s.line)}`);
+            if (s.distanceMeters) detail.push(fmtDistance(s.distanceMeters));
+            if (s.durationSeconds) detail.push(fmtDuration(s.durationSeconds));
+            if (s.numStops) detail.push(`${esc(s.numStops)} stops`);
+            return `<div class="step" style="border-color: ${color}">
+              <strong><span style="color: ${color}">[${esc(s.mode)}]</span> ${esc(s.instruction || '')}</strong>
+              <div class="small">${detail.join(' · ')}</div></div>`;
+          })
+          .join('');
+      }
+
+      // Turn an OSRM step into a short human instruction.
+      function describeStep(step) {
+        const m = step.maneuver || {};
+        const type = m.type || 'move';
+        const mod = m.modifier ? ` ${m.modifier}` : '';
+        const road = step.name ? ` onto ${step.name}` : '';
+        if (type === 'depart') return `Start${step.name ? ' on ' + step.name : ''}`;
+        if (type === 'arrive') return 'Arrive at destination';
+        if (type === 'turn') return `Turn${mod}${road}`;
+        if (type === 'new name') return `Continue${road}`;
+        if (type === 'roundabout' || type === 'rotary') return `Take the roundabout${road}`;
+        if (type === 'merge') return `Merge${mod}${road}`;
+        if (type === 'fork') return `Keep${mod}${road}`;
+        return `${type}${mod}${road}`.trim();
+      }
+
+      function renderResult(route, aPoint, bPoint) {
+        // Clear previous drawing
+        if (routeLayer) {
+          map.removeLayer(routeLayer);
+          routeLayer = null;
+        }
+
+        // OSRM geometry is [lon, lat]; Leaflet wants [lat, lon].
+        const latlngs = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+        const line = L.polyline(latlngs, { color: '#1d4ed8', weight: 6, opacity: 0.85 });
+
+        const startMarker = L.circleMarker([aPoint.lat, aPoint.lon], {
+          radius: 9, color: '#15803d', fillColor: '#22c55e', fillOpacity: 1,
+        }).bindPopup(`A · ${aPoint.label}`);
+        const endMarker = L.circleMarker([bPoint.lat, bPoint.lon], {
+          radius: 9, color: '#b91c1c', fillColor: '#ef4444', fillOpacity: 1,
+        }).bindPopup(`B · ${bPoint.label}`);
+
+        routeLayer = L.layerGroup([line, startMarker, endMarker]).addTo(map);
+        map.fitBounds(line.getBounds(), { padding: [40, 40] });
+
+        // Summary
+        metaEl.innerHTML = `
+          <span>Distance: <b>${fmtDistance(route.distance)}</b></span>
+          <span>Est. time: <b>${fmtDuration(route.duration)}</b></span>
+          <span>From: <b>${esc(aPoint.label.split(',')[0])}</b></span>
+          <span>To: <b>${esc(bPoint.label.split(',')[0])}</b></span>
+        `;
+
+        // Steps
+        const steps = (route.legs && route.legs[0] && route.legs[0].steps) || [];
+        if (!steps.length) {
+          stepsCard.hidden = true;
+        } else {
+          stepsCard.hidden = false;
+          stepsEl.innerHTML = steps
+            .map((s) => {
+              const detail = [];
+              if (s.distance) detail.push(fmtDistance(s.distance));
+              if (s.duration) detail.push(fmtDuration(s.duration));
+              return `<div class="step"><strong>${esc(describeStep(s))}</strong>
+                <div class="small">${detail.join(' · ')}</div></div>`;
+            })
+            .join('');
+        }
+      }
+
+      async function plan() {
+        const fromText = fromInput.value.trim();
+        const toText = toInput.value.trim();
+        if (!fromText || !toText) {
+          setStatus('请先填写 A 和 B', true);
+          return;
+        }
+
+        goButton.disabled = true;
+        stepsCard.hidden = true;
+        metaEl.innerHTML = '';
+        try {
+          if (modeSelect.value === 'transit') {
+            // Real SG bus/MRT via the OneMap backend.
+            const base = apiBase();
+            if (!base) throw new Error('公交模式请先填写后端 API base（你的 OneMap 后端地址）');
+            setStatus('正在解析地址 A…');
+            const aPoint = await backendSearch(base, fromText);
+            setStatus('正在解析地址 B…');
+            const bPoint = await backendSearch(base, toText);
+            setStatus('正在计算公交路线…');
+            const payload = await backendRoute(base, aPoint, bPoint);
+            renderTransit(payload, aPoint, bPoint);
+            const r = payload.route || {};
+            setStatus(`已规划公交：${fmtDuration(r.totalTimeSeconds)} · ${r.summary || ''}`);
+          } else {
+            // Road route via free OSRM (driving / walking / cycling).
+            setStatus('正在解析地址 A…');
+            const aPoint = await geocode(fromText);
+            setStatus('正在解析地址 B…');
+            const bPoint = await geocode(toText); // sequential = polite to Nominatim
+            setStatus('正在计算路线…');
+            const route = await getRoute(aPoint, bPoint, modeSelect.value);
+            renderResult(route, aPoint, bPoint);
+            setStatus(`已规划：${fmtDistance(route.distance)} · 约 ${fmtDuration(route.duration)}`);
+          }
+        } catch (err) {
+          setStatus(`失败：${err.message}`, true);
+        } finally {
+          goButton.disabled = false;
+        }
+      }
+
+      // Show the API-base field only for transit mode; default to localhost in dev.
+      const syncApiRow = () => {
+        apiRow.style.display = modeSelect.value === 'transit' ? '' : 'none';
+      };
+      modeSelect.addEventListener('change', syncApiRow);
+      syncApiRow();
+      if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+        apiBaseInput.value = 'http://localhost:8787';
+      }
+
+      goButton.addEventListener('click', plan);
+      [fromInput, toInput].forEach((el) =>
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') plan();
+        })
+      );
+    </script>
+  </body>
+</html>

@@ -4,15 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SGTransit</title>
+    <link rel="icon" href="data:," />
     <script>
-      // Optional: set this when hosting frontend on a fixed domain.
-      // Example: "https://sgtransit-backend.onrender.com"
+      // Optional: set this when hosting the frontend on a fixed domain.
+      // GitHub Actions can inject it from the SGTRANSIT_API_BASE repo variable.
       window.__SGTRANSIT_API_BASE__ = '';
     </script>
+
+    <!-- Leaflet map (free, from CDN) -->
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
+
     <style>
-      :root {
-        color-scheme: light;
-      }
+      :root { color-scheme: light; }
+      * { box-sizing: border-box; }
       body {
         margin: 0;
         font-family: Arial, Helvetica, sans-serif;
@@ -20,96 +34,61 @@
         min-height: 100vh;
         color: #111827;
       }
-      .container {
-        max-width: 920px;
-        margin: 0 auto;
-        padding: 2rem 1rem 3rem;
-      }
-      h1 {
-        color: #0c4a6e;
-        margin: 0 0 0.5rem;
-      }
+      .container { max-width: 1040px; margin: 0 auto; padding: 2rem 1rem 3rem; }
+      h1 { color: #0c4a6e; margin: 0 0 0.5rem; }
+      .hint { color: #475569; margin-bottom: 1rem; }
       .card {
-        background: rgba(255, 255, 255, 0.95);
+        background: rgba(255, 255, 255, 0.96);
         border: 1px solid #dbeafe;
         border-radius: 12px;
         box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
         padding: 1rem;
-      }
-      .grid {
-        display: grid;
-        gap: 0.75rem;
-      }
-      .row {
-        display: grid;
-        gap: 0.5rem;
-      }
-      .row label {
-        font-size: 0.95rem;
-        font-weight: 600;
-      }
-      input, select, button, textarea {
-        font: inherit;
-        border-radius: 8px;
-        border: 1px solid #cbd5e1;
-        padding: 0.65rem;
-      }
-      button {
-        cursor: pointer;
-        background: #1d4ed8;
-        color: #fff;
-        border: none;
-        font-weight: 700;
-      }
-      button:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-      }
-      .hint {
-        color: #475569;
         margin-bottom: 1rem;
       }
-      .status {
-        margin-top: 0.75rem;
-        font-size: 0.95rem;
+      .form { display: grid; gap: 0.75rem; grid-template-columns: 1fr 1fr; }
+      @media (max-width: 720px) { .form { grid-template-columns: 1fr; } }
+      .row { display: grid; gap: 0.4rem; }
+      label { font-size: 0.9rem; font-weight: 600; }
+      input, select, button {
+        font: inherit; border-radius: 8px; border: 1px solid #cbd5e1; padding: 0.65rem;
       }
-      .error {
-        color: #b91c1c;
+      button {
+        cursor: pointer; background: #1d4ed8; color: #fff; border: none; font-weight: 700;
       }
-      .route {
-        margin-top: 1rem;
-        border-top: 1px solid #e2e8f0;
-        padding-top: 0.75rem;
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      .small { color: #475569; font-size: 0.85rem; }
+      .ac { position: relative; }
+      .ac-list {
+        position: absolute; z-index: 1000; left: 0; right: 0; top: calc(100% + 2px);
+        background: #fff; border: 1px solid #cbd5e1; border-radius: 8px;
+        box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14); max-height: 280px; overflow: auto;
       }
-      .meta {
-        display: grid;
-        gap: 0.4rem;
+      .ac-item { padding: 0.5rem 0.6rem; cursor: pointer; border-bottom: 1px solid #f1f5f9; }
+      .ac-item:last-child { border-bottom: none; }
+      .ac-item:hover, .ac-item.active { background: #eff6ff; }
+      .ac-item .t { font-weight: 600; }
+      .ac-item .a { color: #64748b; font-size: 0.8rem; }
+      .badge {
+        display: inline-block; font-size: 0.68rem; font-weight: 700; border-radius: 6px;
+        padding: 0.05rem 0.4rem; margin-right: 0.4rem; vertical-align: middle;
       }
-      .step {
-        border-left: 3px solid #60a5fa;
-        padding-left: 0.75rem;
-        margin: 0.55rem 0;
-      }
-      .json {
-        background: #f8fafc;
-        border: 1px dashed #cbd5e1;
-        border-radius: 8px;
-        padding: 0.7rem;
-        white-space: pre-wrap;
-        font-size: 0.8rem;
-      }
+      .badge.MRT { background: #ede9fe; color: #6d28d9; }
+      .badge.BUS_STOP { background: #dcfce7; color: #15803d; }
+      .badge.PLACE { background: #e2e8f0; color: #475569; }
+      .status { margin-top: 0.6rem; font-size: 0.95rem; min-height: 1.2em; }
+      .error { color: #b91c1c; }
+      #map { height: 460px; border-radius: 12px; border: 1px solid #dbeafe; }
+      .meta { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; margin: 0.25rem 0 0.75rem; }
+      .meta b { color: #0c4a6e; }
+      .legend { font-size: 0.85rem; color: #475569; margin-top: 0.5rem; }
       .pill {
-        display: inline-block;
-        background: #dbeafe;
-        color: #1e3a8a;
-        border-radius: 999px;
-        padding: 0.2rem 0.6rem;
-        margin-right: 0.35rem;
-        margin-bottom: 0.35rem;
+        display: inline-block; background: #dbeafe; color: #1e3a8a;
+        border-radius: 999px; padding: 0.2rem 0.6rem; margin: 0 0.35rem 0.35rem 0;
       }
-      .small {
-        color: #475569;
-        font-size: 0.9rem;
+      .step { border-left: 3px solid #60a5fa; padding: 0.1rem 0 0.1rem 0.75rem; margin: 0.5rem 0; }
+      .json {
+        background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px;
+        padding: 0.7rem; white-space: pre-wrap; font-size: 0.78rem; max-height: 260px; overflow: auto;
       }
     </style>
   </head>
@@ -117,78 +96,93 @@
     <div class="container">
       <h1>SGTransit</h1>
       <p class="hint">
-        MVP: 输入起点和终点，自动执行 OneMap 文本解析与公交优先路线候选。后端可部署到任意可访问地址。
+        输入起点与终点，规划新加坡公交优先（bus/MRT）路线，并在地图上显示路径与步骤。
       </p>
 
       <div class="card">
-        <div class="grid" id="form">
+        <div class="form">
           <div class="row">
             <label for="fromInput">From</label>
-            <input id="fromInput" placeholder="Aperia Mall" />
+            <div class="ac">
+              <input id="fromInput" value="Bishan MRT" placeholder="地点 / MRT 站 / 巴士站号(5位)" autocomplete="off" />
+              <div class="ac-list" id="fromList" hidden></div>
+            </div>
           </div>
           <div class="row">
             <label for="toInput">To</label>
-            <input id="toInput" placeholder="The Working Capitol, 1 Keong Saik Road" />
+            <div class="ac">
+              <input id="toInput" value="Marina Bay Sands" placeholder="地点 / MRT 站 / 巴士站号(5位)" autocomplete="off" />
+              <div class="ac-list" id="toList" hidden></div>
+            </div>
           </div>
           <div class="row">
-            <label for="modeSelect">Route Preference</label>
+            <label for="modeSelect">Route preference</label>
             <select id="modeSelect">
-              <option value="bus_first">Bus-first (fallback to Transit)</option>
+              <option value="bus_first">Bus-first (fallback to Transit/Rail)</option>
               <option value="transit">Transit</option>
               <option value="bus">Bus only</option>
               <option value="rail">Rail only</option>
             </select>
           </div>
-          <div class="row" id="backendRow">
-            <label for="apiBaseInput">Backend API Base</label>
-            <input id="apiBaseInput" placeholder="http://localhost:8787 (开发环境)" />
-            <div class="small">
-              若你已将代理部署到线上，在这里填写完整 URL；当前环境为空时默认不发送请求。
-            </div>
+          <div class="row">
+            <label for="apiBaseInput">Backend API base</label>
+            <input id="apiBaseInput" placeholder="http://localhost:8787 / https://your-app.onrender.com" />
+            <div class="small">部署后可用 <code>?api=https://...</code> 覆盖，或由 CI 注入。</div>
           </div>
+        </div>
+        <div style="margin-top: 0.75rem">
           <button id="planButton">Plan route</button>
         </div>
-
         <div class="status" id="status"></div>
+      </div>
 
-        <section class="route" id="routeSection" hidden>
-          <h2 id="routeTitle"></h2>
-          <div class="meta" id="routeMeta"></div>
-          <div id="routePills"></div>
-          <p id="routeSummary"></p>
-          <div id="steps"></div>
-          <h3>Response</h3>
+      <div class="card">
+        <div class="meta" id="meta"></div>
+        <div id="pills"></div>
+        <div id="map"></div>
+        <div class="legend">
+          🟢 Start &nbsp; 🔴 Destination &nbsp; <b style="color:#64748b">┄ walk</b>
+          &nbsp; <b style="color:#16a34a">━ bus</b> &nbsp; <b style="color:#7c3aed">━ MRT/LRT</b>
+        </div>
+      </div>
+
+      <div class="card" id="stepsCard" hidden>
+        <h3 style="margin-top: 0">Steps</h3>
+        <div id="steps"></div>
+        <details style="margin-top: 0.75rem">
+          <summary class="small">Raw response</summary>
           <div class="json" id="raw"></div>
-        </section>
+        </details>
       </div>
     </div>
 
     <script>
-      const fromInput = document.getElementById('fromInput');
-      const toInput = document.getElementById('toInput');
-      const modeSelect = document.getElementById('modeSelect');
-      const apiBaseInput = document.getElementById('apiBaseInput');
-      const planButton = document.getElementById('planButton');
-      const statusEl = document.getElementById('status');
-      const routeSection = document.getElementById('routeSection');
-      const routeTitle = document.getElementById('routeTitle');
-      const routeMeta = document.getElementById('routeMeta');
-      const routePills = document.getElementById('routePills');
-      const routeSummary = document.getElementById('routeSummary');
-      const stepsEl = document.getElementById('steps');
-      const rawEl = document.getElementById('raw');
+      const $ = (id) => document.getElementById(id);
+      const fromInput = $('fromInput');
+      const toInput = $('toInput');
+      const modeSelect = $('modeSelect');
+      const apiBaseInput = $('apiBaseInput');
+      const planButton = $('planButton');
+      const statusEl = $('status');
+      const metaEl = $('meta');
+      const pillsEl = $('pills');
+      const stepsCard = $('stepsCard');
+      const stepsEl = $('steps');
+      const rawEl = $('raw');
 
+      const MODE_COLORS = {
+        WALK: '#64748b', BUS: '#16a34a', SUBWAY: '#7c3aed',
+        RAIL: '#7c3aed', TRAM: '#0891b2',
+      };
+
+      // Resolve the backend base: injected global > ?api= > localhost fallback.
       const defaultApiBase = (() => {
-        const qs = new URLSearchParams(location.search);
-        const injected = typeof window.__SGTRANSIT_API_BASE__ === 'string'
-          ? window.__SGTRANSIT_API_BASE__.trim()
-          : '';
-        const fromQuery = qs.get('api')?.trim() || '';
-
-        if (injected) {
-          return injected;
-        }
-
+        const injected =
+          typeof window.__SGTRANSIT_API_BASE__ === 'string'
+            ? window.__SGTRANSIT_API_BASE__.trim()
+            : '';
+        if (injected) return injected;
+        const fromQuery = new URLSearchParams(location.search).get('api')?.trim() || '';
         if (fromQuery) return fromQuery;
         if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
           return 'http://localhost:8787';
@@ -197,144 +191,227 @@
       })();
       apiBaseInput.value = defaultApiBase;
 
+      // --- Map ---
+      const map = L.map('map').setView([1.3521, 103.8198], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, attribution: '© OpenStreetMap contributors',
+      }).addTo(map);
+      let routeLayer = null;
+
+      // --- Helpers ---
       const setStatus = (text, isError = false) => {
         statusEl.textContent = text;
         statusEl.className = 'status' + (isError ? ' error' : '');
       };
-
-      const fmtMinutes = (sec = 0) => {
-        const minutes = Math.round(sec / 60);
-        return `${minutes} min (${sec} sec)`;
+      const fmtDuration = (sec = 0) => {
+        const m = Math.round(sec / 60);
+        return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
       };
+      const fmtDistance = (m = 0) =>
+        m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`;
+      // Escape backend text before innerHTML to prevent DOM XSS.
+      const esc = (v) =>
+        String(v == null ? '' : v).replace(/[&<>"']/g, (c) =>
+          ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])
+        );
+      const apiBase = () => apiBaseInput.value.trim().replace(/\/$/, '');
 
-      const cleanMode = (mode) => {
-        if (!mode) return 'UNKNOWN';
-        return String(mode).toUpperCase().replace('_', '-');
-      };
-
-      const ensureBackend = () => {
-        const base = apiBaseInput.value.trim().replace(/\/$/, '');
-        if (!base) {
-          setStatus('尚未设置可访问的 API Base，无法发送请求。发布页面请将后台地址放在 ?api= 里。', true);
-          return '';
-        }
-        return base;
-      };
-
-      const fetchSearch = async (apiBase, q) => {
-        const res = await fetch(`${apiBase}/api/search?query=${encodeURIComponent(q)}`);
+      async function backendSearch(base, q) {
+        const res = await fetch(`${base}/api/search?query=${encodeURIComponent(q)}`);
         const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `search failed (${res.status})`);
-        }
+        if (!res.ok) throw new Error(data.error || `search failed (${res.status})`);
         if (!Array.isArray(data.results) || !data.results.length) {
-          throw new Error('No geocode result');
+          throw new Error(`No geocode result for “${q}”`);
         }
-        return data.results[0];
-      };
+        const r = data.results[0];
+        return { lat: Number(r.latitude), lon: Number(r.longitude), label: r.label || q };
+      }
 
-      const fetchRoute = async (apiBase, payload) => {
-        const query = new URLSearchParams(payload);
-        const res = await fetch(`${apiBase}/api/route?${query.toString()}`);
+      async function backendRoute(base, a, b, mode) {
+        const qs = new URLSearchParams({
+          startLat: a.lat, startLng: a.lon, endLat: b.lat, endLng: b.lon, mode,
+        });
+        const res = await fetch(`${base}/api/route?${qs.toString()}`);
         const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `route failed (${res.status})`);
-        }
+        if (!res.ok) throw new Error(data.error || `route failed (${res.status})`);
         return data;
-      };
+      }
 
-      const renderSteps = (steps = []) => {
-        if (!steps.length) {
-          stepsEl.innerHTML = '<p>无详细分段。</p>';
-          return;
-        }
+      function render(payload, aPoint, bPoint) {
+        if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+        const route = payload.route || {};
+        const steps = Array.isArray(route.steps) ? route.steps : [];
+        const layers = [];
+        let allPts = [];
 
-        stepsEl.innerHTML = steps
-          .map((step) => {
-            const mode = cleanMode(step.mode);
-            const detail = [];
-            if (step.road) detail.push(step.road);
-            if (step.distanceMeters) detail.push(`${step.distanceMeters} m`);
-            if (step.durationSeconds) detail.push(fmtMinutes(step.durationSeconds));
-            if (step.location) detail.push(step.location);
+        steps.forEach((s) => {
+          const pts = Array.isArray(s.path) ? s.path : [];
+          if (pts.length < 2) return;
+          allPts = allPts.concat(pts);
+          const color = MODE_COLORS[s.mode] || '#1d4ed8';
+          const isWalk = s.mode === 'WALK';
+          layers.push(
+            L.polyline(pts, {
+              color, weight: isWalk ? 4 : 6, opacity: 0.9, dashArray: isWalk ? '4 8' : null,
+            })
+          );
+        });
 
-            return `<div class="step"><strong>[${mode}]</strong> ${step.instruction || ''}<div class="small">${detail.join(' · ')}</div></div>`;
-          })
-          .join('');
-      };
+        const start = [aPoint.lat, aPoint.lon];
+        const end = [bPoint.lat, bPoint.lon];
+        layers.push(
+          L.circleMarker(start, { radius: 9, color: '#15803d', fillColor: '#22c55e', fillOpacity: 1 })
+            .bindPopup(`Start · ${esc(aPoint.label)}`)
+        );
+        layers.push(
+          L.circleMarker(end, { radius: 9, color: '#b91c1c', fillColor: '#ef4444', fillOpacity: 1 })
+            .bindPopup(`Destination · ${esc(bPoint.label)}`)
+        );
 
-      const renderResult = (payload) => {
-        routeSection.hidden = false;
-        const route = payload.route;
-        const tried = Array.isArray(payload.modeTried) ? payload.modeTried.map(cleanMode).join(' → ') : 'N/A';
+        routeLayer = L.layerGroup(layers).addTo(map);
+        map.fitBounds(L.latLngBounds(allPts.concat([start, end])), { padding: [40, 40] });
 
-        routeTitle.textContent = `Plan result (${cleanMode(route.mode)})`;
-        routeMeta.innerHTML = `
-          <div>Total time: <strong>${fmtMinutes(route.totalTimeSeconds)}</strong></div>
-          <div>Walking distance: <strong>${route.walkingDistanceMeters || 0} m</strong></div>
-          <div>Route distance: <strong>${route.routeDistanceMeters || 0} m</strong></div>
-          <div>Board at: <strong>${route.boardAt || 'N/A'}</strong></div>
-          <div>Alight at: <strong>${route.alightAt || 'N/A'}</strong></div>
-          <div>Modes tried: <strong>${tried}</strong></div>
+        metaEl.innerHTML = `
+          <span>Total time: <b>${fmtDuration(route.totalTimeSeconds)}</b></span>
+          <span>Walk: <b>${fmtDistance(route.walkingDistanceMeters)}</b></span>
+          <span>Transfers: <b>${esc(route.transfers != null ? route.transfers : 0)}</b></span>
+          ${route.fare ? `<span>Fare: <b>~$${esc(route.fare)}</b></span>` : ''}
+          <span>Board: <b>${esc(route.boardAt || '-')}</b></span>
+          <span>Alight: <b>${esc(route.alightAt || '-')}</b></span>
         `;
 
-        routePills.innerHTML = '';
-        if (route.maxWalkDistanceMeters) {
-          const p = document.createElement('span');
-          p.className = 'pill';
-          p.textContent = `maxWalkDistance ${route.maxWalkDistanceMeters}m`;
-          routePills.appendChild(p);
-        }
-        if (route.summary) {
-          const q = document.createElement('span');
-          q.className = 'pill';
-          q.textContent = route.summary;
-          routePills.appendChild(q);
-        }
+        const tried = Array.isArray(payload.modeTried) ? payload.modeTried : [];
+        pillsEl.innerHTML =
+          (route.summary ? `<span class="pill">${esc(route.summary)}</span>` : '') +
+          (tried.length ? `<span class="pill">tried: ${esc(tried.join(' → '))}</span>` : '');
 
-        routeSummary.textContent = route.explanation || '';
-        renderSteps(route.steps);
+        stepsCard.hidden = steps.length === 0;
+        stepsEl.innerHTML = steps
+          .map((s) => {
+            const color = MODE_COLORS[s.mode] || '#1d4ed8';
+            const detail = [];
+            if (s.line) detail.push(`#${esc(s.line)}`);
+            if (s.distanceMeters) detail.push(fmtDistance(s.distanceMeters));
+            if (s.durationSeconds) detail.push(fmtDuration(s.durationSeconds));
+            if (s.numStops) detail.push(`${esc(s.numStops)} stops`);
+            return `<div class="step" style="border-color: ${color}">
+              <strong><span style="color: ${color}">[${esc(s.mode)}]</span> ${esc(s.instruction || '')}</strong>
+              <div class="small">${detail.join(' · ')}</div></div>`;
+          })
+          .join('');
         rawEl.textContent = JSON.stringify(payload, null, 2);
-      };
+      }
 
-      planButton.addEventListener('click', async () => {
+      // --- Autocomplete: live suggestions from the OneMap-backed /api/search ---
+      let selFrom = null; // {lat, lon, label} chosen from the dropdown (or null = free text)
+      let selTo = null;
+      const TYPE_LABEL = { MRT: 'MRT', BUS_STOP: 'BUS', PLACE: '地点' };
+
+      function attachAutocomplete(input, listEl, setSel) {
+        let timer = null;
+        let reqId = 0;
+        let items = [];
+        let active = -1;
+
+        const close = () => { listEl.hidden = true; listEl.innerHTML = ''; items = []; active = -1; };
+
+        const choose = (r) => {
+          input.value = r.label;
+          setSel({ lat: Number(r.latitude), lon: Number(r.longitude), label: r.label });
+          close();
+        };
+
+        const draw = () => {
+          listEl.innerHTML = items
+            .map((r, i) => {
+              const t = (r.type || 'PLACE');
+              const badge = TYPE_LABEL[t] || '地点';
+              const code = r.code ? ` ${esc(r.code)}` : '';
+              return `<div class="ac-item ${i === active ? 'active' : ''}" data-i="${i}">
+                <div class="t"><span class="badge ${t}">${esc(badge)}${code}</span>${esc(r.label)}</div>
+                <div class="a">${esc(r.address || '')}</div>
+              </div>`;
+            })
+            .join('');
+          listEl.hidden = items.length === 0;
+        };
+
+        const fetchSuggest = async (q) => {
+          const base = apiBase();
+          if (!base) return;
+          const myReq = ++reqId;
+          try {
+            const res = await fetch(`${base}/api/search?query=${encodeURIComponent(q)}`);
+            if (myReq !== reqId) return; // stale response, ignore
+            const data = await res.json();
+            items = res.ok && Array.isArray(data.results) ? data.results : [];
+            active = -1;
+            draw();
+          } catch (_) { /* ignore transient autocomplete errors */ }
+        };
+
+        input.addEventListener('input', () => {
+          setSel(null); // typing invalidates any prior pick
+          const q = input.value.trim();
+          clearTimeout(timer);
+          if (q.length < 2) { close(); return; }
+          timer = setTimeout(() => fetchSuggest(q), 250);
+        });
+
+        input.addEventListener('keydown', (e) => {
+          if (listEl.hidden || !items.length) return;
+          if (e.key === 'ArrowDown') { e.preventDefault(); active = (active + 1) % items.length; draw(); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); active = (active - 1 + items.length) % items.length; draw(); }
+          else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(items[active]); }
+          else if (e.key === 'Escape') { close(); }
+        });
+
+        listEl.addEventListener('mousedown', (e) => {
+          const row = e.target.closest('.ac-item');
+          if (row) { e.preventDefault(); choose(items[Number(row.dataset.i)]); }
+        });
+
+        input.addEventListener('blur', () => setTimeout(close, 150));
+      }
+
+      attachAutocomplete(fromInput, document.getElementById('fromList'), (v) => { selFrom = v; });
+      attachAutocomplete(toInput, document.getElementById('toList'), (v) => { selTo = v; });
+
+      async function plan() {
         const fromText = fromInput.value.trim();
         const toText = toInput.value.trim();
-        if (!fromText || !toText) {
-          setStatus('请先填写 From 与 To', true);
+        if (!fromText || !toText) { setStatus('请先填写 From 与 To', true); return; }
+        const base = apiBase();
+        if (!base) {
+          setStatus('尚未设置后端 API base。部署页面请用 ?api= 或 CI 注入后端地址。', true);
           return;
         }
 
-        const apiBase = ensureBackend();
-        if (!apiBase) return;
-
         planButton.disabled = true;
-        routeSection.hidden = true;
-        setStatus('正在解析地址...');
+        stepsCard.hidden = true;
+        metaEl.innerHTML = '';
+        pillsEl.innerHTML = '';
         try {
-          const [fromPoint, toPoint] = await Promise.all([
-            fetchSearch(apiBase, fromText),
-            fetchSearch(apiBase, toText),
-          ]);
-
+          setStatus('正在解析地址...');
+          // Use the dropdown-picked location when available; else geocode the typed text.
+          const aPoint = selFrom || (await backendSearch(base, fromText));
+          const bPoint = selTo || (await backendSearch(base, toText));
           setStatus('正在计算公交优先路径...');
-          const payload = await fetchRoute(apiBase, {
-            startLat: fromPoint.latitude,
-            startLng: fromPoint.longitude,
-            endLat: toPoint.latitude,
-            endLng: toPoint.longitude,
-            mode: modeSelect.value,
-          });
-
-          renderResult(payload);
-          setStatus('已生成行程。');
+          const payload = await backendRoute(base, aPoint, bPoint, modeSelect.value);
+          render(payload, aPoint, bPoint);
+          const r = payload.route || {};
+          setStatus(`已生成行程：${fmtDuration(r.totalTimeSeconds)} · ${r.summary || ''}`);
         } catch (err) {
           setStatus(`请求失败：${err.message}`, true);
-          routeSection.hidden = true;
         } finally {
           planButton.disabled = false;
         }
-      });
+      }
+
+      planButton.addEventListener('click', plan);
+      [fromInput, toInput].forEach((el) =>
+        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') plan(); })
+      );
     </script>
   </body>
 </html>

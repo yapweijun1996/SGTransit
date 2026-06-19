@@ -27,11 +27,18 @@ This guide deploys `server/server.js` as a standalone service (Render recommende
 
 Set environment variables in Render:
 
-- `ONEMAP_API_EMAIL`
-- `ONEMAP_API_PASSWORD`
-- `LTA_BUS_ARRIVAL_URL` (optional)
-- `LTA_ACCOUNT_KEY` (optional)
-- `LTA_ACCOUNT_KEY_HEADER` (optional, default `AccountKey`)
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `ONEMAP_API_EMAIL` | ✅ | OneMap account email (secret) |
+| `ONEMAP_API_PASSWORD` | ✅ | OneMap account password (secret) |
+| `ALLOWED_ORIGINS` | recommended | Comma-separated allowed frontend origins, e.g. `https://<user>.github.io`. Unset = allow all (dev only). |
+| `RATE_LIMIT_MAX` | optional | Max `/api/*` requests per window per IP (default `60`). |
+| `RATE_LIMIT_WINDOW_MS` | optional | Rate-limit window in ms (default `60000`). |
+| `LTA_BUS_ARRIVAL_URL` | optional | e.g. `https://datamall2.mytransport.sg/ltaodataservice/v2/BusArrivalv2` |
+| `LTA_ACCOUNT_KEY` | optional | LTA DataMall key (secret) |
+| `LTA_ACCOUNT_KEY_HEADER` | optional | default `AccountKey` |
+
+> ⚠️ Never put secrets in `render.yaml`, `index.html`, or any committed file — only in the Render dashboard.
 
 ## 3) Link frontend to backend
 
@@ -89,3 +96,28 @@ node server.js
 Frontend local can use:
 
 - `index.html` with query `?api=http://localhost:8787`
+
+## 7) Go-live checklist
+
+Backend (Render):
+
+- [ ] `ONEMAP_API_EMAIL` / `ONEMAP_API_PASSWORD` set in dashboard (not committed).
+- [ ] `ALLOWED_ORIGINS` set to your GitHub Pages origin (e.g. `https://<user>.github.io`).
+- [ ] `GET /health` returns `{ ok: true, env: { oneMapConfigured: true } }`.
+- [ ] `GET /api/search?query=Bishan` returns results.
+- [ ] `GET /api/route?startLat=..&startLng=..&endLat=..&endLng=..&mode=bus_first` returns a `route` with `steps`.
+- [ ] (optional) `LTA_BUS_ARRIVAL_URL` + `LTA_ACCOUNT_KEY` set if you want `/api/arrival`.
+
+Frontend (GitHub Pages):
+
+- [ ] Repo variable `SGTRANSIT_API_BASE` = your Render URL (Settings → Secrets and variables → Actions → Variables).
+- [ ] Push to `main`; the Pages workflow injects it into `index.html`.
+- [ ] Open the Pages URL, plan a route, confirm the map + steps render.
+
+Verification before release:
+
+- [ ] `node server/test-route-parser.js` passes (15/15).
+- [ ] `node -c server/server.js` (syntax OK).
+- [ ] A real OneMap route renders end-to-end (map polylines + steps).
+
+Rollback: Render keeps previous deploys — use **Rollback** in the dashboard; revert the `main` commit to roll back the frontend.

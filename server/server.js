@@ -9,25 +9,105 @@ const LTA_BUS_ARRIVAL_URL = process.env.LTA_BUS_ARRIVAL_URL || '';
 const LTA_ACCOUNT_KEY = process.env.LTA_ACCOUNT_KEY || '';
 const LTA_ACCOUNT_KEY_HEADER = process.env.LTA_ACCOUNT_KEY_HEADER || 'AccountKey';
 
+// CORS: when ALLOWED_ORIGINS is set (comma-separated), only those origins are
+// reflected back; otherwise fall back to '*' so local dev keeps working.
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+// Simple per-IP fixed-window rate limit to stop the open proxy from burning
+// the OneMap quota. Tune via RATE_LIMIT_MAX / RATE_LIMIT_WINDOW_MS.
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX || 60);
+const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000);
+const rateBuckets = new Map();
+
+function resolveCorsOrigin(req) {
+  if (!ALLOWED_ORIGINS.length) return '*';
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.includes(origin)) return origin;
+  return ALLOWED_ORIGINS[0]; // non-matching origin -> browser blocks the response
+}
+
+function rateLimited(ip) {
+  const now = Date.now();
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    rateBuckets.set(ip, bucket);
+  }
+  bucket.count += 1;
+  // Opportunistically prune expired buckets so the map can't grow unbounded.
+  if (rateBuckets.size > 5000) {
+    for (const [key, b] of rateBuckets) if (now > b.resetAt) rateBuckets.delete(key);
+  }
+  return bucket.count > RATE_LIMIT_MAX;
+}
+
 let tokenState = {
   value: '',
   expiryTimestamp: 0,
 };
 
-function toJson(res, status, payload) {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
+function corsHeaders(res) {
+  return {
+    'Access-Control-Allow-Origin': res._corsOrigin || '*',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
-  });
+    Vary: 'Origin',
+  };
+}
+
+function toJson(res, status, payload) {
+  // 204 must not carry a body.
+  if (status === 204) {
+    res.writeHead(204, corsHeaders(res));
+    res.end();
+    return;
+  }
+  const body = JSON.stringify(payload);
+  res.writeHead(status, { 'Content-Type': 'application/json', ...corsHeaders(res) });
   res.end(body);
 }
 
 function parseNum(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : NaN;
+}
+
+// Decode a Google-style encoded polyline (precision 5) into [[lat, lng], ...].
+// OneMap public-transport legs return geometry in this format (legGeometry.points).
+function decodePolyline(encoded, precision = 5) {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const factor = Math.pow(10, precision);
+  const coordinates = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < encoded.length) {
+    let result = 0;
+    let shift = 0;
+    let byte;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    result = 0;
+    shift = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+
+    coordinates.push([lat / factor, lng / factor]);
+  }
+  return coordinates;
 }
 
 function formatTimeString(date = new Date()) {
@@ -44,16 +124,9 @@ function formatDateString(date = new Date()) {
   return `${mm}-${dd}-${yyyy}`;
 }
 
-async function requestOneMapToken() {
-  if (!ONEMAP_EMAIL || !ONEMAP_PASSWORD) {
-    throw new Error('Missing OneMap credentials (ONEMAP_API_EMAIL / ONEMAP_API_PASSWORD).');
-  }
+let tokenInFlight = null;
 
-  const now = Date.now();
-  if (tokenState.value && now < tokenState.expiryTimestamp - 60_000) {
-    return tokenState.value;
-  }
-
+async function fetchFreshToken() {
   const response = await fetch(`${ONE_MAP_BASE}/api/auth/post/getToken`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -78,6 +151,26 @@ async function requestOneMapToken() {
       : fallbackExpiry,
   };
   return tokenState.value;
+}
+
+async function requestOneMapToken() {
+  if (!ONEMAP_EMAIL || !ONEMAP_PASSWORD) {
+    throw new Error('Missing OneMap credentials (ONEMAP_API_EMAIL / ONEMAP_API_PASSWORD).');
+  }
+
+  const now = Date.now();
+  if (tokenState.value && now < tokenState.expiryTimestamp - 60_000) {
+    return tokenState.value;
+  }
+
+  // Collapse concurrent refreshes into one login (avoids duplicate getToken calls
+  // when several requests arrive on a cold start or right after expiry).
+  if (!tokenInFlight) {
+    tokenInFlight = fetchFreshToken().finally(() => {
+      tokenInFlight = null;
+    });
+  }
+  return tokenInFlight;
 }
 
 async function callOneMap(endpoint, params) {
@@ -133,17 +226,39 @@ async function callOneMap(endpoint, params) {
   }
 }
 
+// Classify a search hit so the frontend can show a type badge and bus-stop/MRT info.
+function classifySearchResult(label, address) {
+  const hay = `${label} ${address}`.toUpperCase();
+  if (/\(BUS STOP\)/.test(hay)) {
+    const code = (label.match(/\b(\d{5})\b/) || [])[1] || '';
+    return { type: 'BUS_STOP', code };
+  }
+  if (/MRT STATION|LRT STATION/.test(hay)) {
+    // Pull line codes like CC15 / NS17 / NE6 from "(CC15)" segments.
+    const codes = [...new Set((hay.match(/\(([A-Z]{2}\d{1,2})\)/g) || []).map((s) => s.replace(/[()]/g, '')))];
+    return { type: 'MRT', code: codes.join('/') };
+  }
+  return { type: 'PLACE', code: '' };
+}
+
 function normalizeSearchResult(raw) {
   const results = Array.isArray(raw.results) ? raw.results : [];
-  return results.map((item) => ({
-    label: item.SEARCHVAL || item.label || 'Unknown',
-    address: item.ADDRESS || item.address || '',
-    latitude: Number(item.LATITUDE || item.latitude),
-    longitude: Number(item.LONGITUDE || item.longtitude || item.LONGTITUDE || item.longitude),
-    postal: item.POSTAL || item.postal || '',
-    blkNo: item.BLK_NO || item.blkNo || '',
-    roadName: item.ROAD_NAME || item.roadName || '',
-  }));
+  return results.map((item) => {
+    const label = item.SEARCHVAL || item.label || 'Unknown';
+    const address = item.ADDRESS || item.address || '';
+    const { type, code } = classifySearchResult(label, address);
+    return {
+      label,
+      address,
+      latitude: Number(item.LATITUDE || item.latitude),
+      longitude: Number(item.LONGITUDE || item.longtitude || item.LONGTITUDE || item.longitude),
+      postal: item.POSTAL || item.postal || '',
+      blkNo: item.BLK_NO || item.blkNo || '',
+      roadName: item.ROAD_NAME || item.roadName || '',
+      type,
+      code,
+    };
+  });
 }
 
 function normalizeRoute(raw, fallbackMode, maxWalkDistance, usedMode) {
@@ -203,6 +318,115 @@ function normalizeRoute(raw, fallbackMode, maxWalkDistance, usedMode) {
   };
 }
 
+// Parse a OneMap public-transport (routeType=pt) response.
+// Shape: { plan: { itineraries: [ { duration, walkDistance, transfers, fare, legs: [...] } ] } }
+// Each leg: { mode: WALK|BUS|SUBWAY|RAIL|TRAM, route, from{name,stopCode}, to{name},
+//             distance, duration, startTime, endTime, legGeometry:{points} }.
+// Returns null when there is no usable itinerary so the caller can try the next mode.
+function normalizePtRoute(raw, usedMode, maxWalkDistance) {
+  const itineraries = raw && raw.plan && Array.isArray(raw.plan.itineraries)
+    ? raw.plan.itineraries
+    : [];
+  if (!itineraries.length) return null;
+
+  // OneMap returns time-ranked itineraries; take the best (first).
+  const itinerary = itineraries[0];
+  const legs = Array.isArray(itinerary.legs) ? itinerary.legs : [];
+  if (!legs.length) return null;
+
+  const isWalk = (m) => {
+    const u = String(m || '').toUpperCase();
+    return u === 'WALK' || u === 'WALKING' || u === 'FOOT';
+  };
+
+  const steps = legs.map((leg) => {
+    const mode = String(leg.mode || 'WALK').toUpperCase();
+    const transit = !isWalk(mode);
+    const line = leg.route || leg.routeShortName || leg.routeId || '';
+    const lineName = leg.routeLongName || '';
+    const fromName = (leg.from && (leg.from.name || leg.from.stopCode)) || '';
+    const toName = (leg.to && (leg.to.name || leg.to.stopCode)) || '';
+    const distanceMeters = Number(leg.distance) || 0;
+    let durationSeconds = Number(leg.duration);
+    if (!Number.isFinite(durationSeconds) && leg.endTime && leg.startTime) {
+      durationSeconds = Math.round((Number(leg.endTime) - Number(leg.startTime)) / 1000);
+    }
+    if (!Number.isFinite(durationSeconds)) durationSeconds = undefined;
+
+    let instruction;
+    if (!transit) {
+      instruction = toName ? `Walk to ${toName}` : 'Walk';
+    } else if (mode === 'BUS') {
+      instruction = `Take bus ${line}`.trim() + (toName ? ` to ${toName}` : '');
+    } else if (mode === 'SUBWAY' || mode === 'RAIL' || mode === 'TRAM') {
+      instruction = `Take ${lineName || line || 'train'}`.trim() + (toName ? ` to ${toName}` : '');
+    } else {
+      instruction = `${mode} ${line}`.trim();
+    }
+
+    const numStops = Array.isArray(leg.intermediateStops)
+      ? leg.intermediateStops.length + 1
+      : undefined;
+
+    return {
+      instruction,
+      mode,
+      line,
+      lineName,
+      fromName,
+      toName,
+      distanceMeters,
+      durationSeconds,
+      numStops,
+      path: decodePolyline(leg.legGeometry && leg.legGeometry.points),
+    };
+  });
+
+  const transitLegs = legs.filter((l) => !isWalk(l.mode));
+  const boardAt = (transitLegs[0] && transitLegs[0].from && transitLegs[0].from.name) || '';
+  const lastTransit = transitLegs[transitLegs.length - 1];
+  const alightAt = (lastTransit && lastTransit.to && lastTransit.to.name) || '';
+
+  const walkingDistanceMeters = Number.isFinite(Number(itinerary.walkDistance))
+    ? Number(itinerary.walkDistance)
+    : steps.filter((s) => isWalk(s.mode)).reduce((a, s) => a + (s.distanceMeters || 0), 0);
+
+  const totalTimeSeconds = Number(itinerary.duration)
+    || steps.reduce((a, s) => a + (s.durationSeconds || 0), 0);
+
+  const transitSummary = transitLegs
+    .map((l) => {
+      const m = String(l.mode).toUpperCase();
+      return m === 'BUS' ? `Bus ${l.route || ''}`.trim() : `${l.route || m}`.trim();
+    })
+    .join(' → ');
+
+  const transfers = Number.isFinite(Number(itinerary.transfers)) ? Number(itinerary.transfers) : 0;
+  const fare = itinerary.fare ? String(itinerary.fare) : '';
+
+  const explanation = `Public transport (${String(usedMode).toUpperCase()}). ${
+    boardAt ? `Board at ${boardAt}. ` : ''
+  }${alightAt ? `Alight at ${alightAt}. ` : ''}Walk ${Math.round(walkingDistanceMeters)} m${
+    transfers ? `, ${transfers} transfer(s)` : ''
+  }${fare ? `, fare ~$${fare}` : ''}.`;
+
+  return {
+    mode: String(usedMode).toLowerCase(),
+    totalTimeSeconds,
+    walkingDistanceMeters,
+    routeDistanceMeters: steps.reduce((a, s) => a + (s.distanceMeters || 0), 0),
+    maxWalkDistanceMeters: Number(maxWalkDistance) || 0,
+    transfers,
+    fare,
+    boardAt,
+    alightAt,
+    summary: transitSummary || 'Public transport route',
+    explanation,
+    steps,
+    geometry: steps.flatMap((s) => s.path),
+  };
+}
+
 async function callOneMapRoute(startLat, startLng, endLat, endLng, mode, date, time, maxWalkDistance, maxItineraries) {
   const data = await callOneMap('/api/public/routingsvc/route', {
     start: `${startLat},${startLng}`,
@@ -219,7 +443,56 @@ async function callOneMapRoute(startLat, startLng, endLat, endLng, mode, date, t
     throw new Error(data.error);
   }
 
+  // Public-transport (routeType=pt) responses use the OpenTripPlanner shape
+  // (plan.itineraries[].legs[]), NOT route_summary/route_instructions.
+  if (data && data.plan && Array.isArray(data.plan.itineraries)) {
+    const route = normalizePtRoute(data, mode, maxWalkDistance);
+    if (!route) {
+      throw new Error('No route found');
+    }
+    return route;
+  }
+
+  // Fallback: walk/drive/cycle shape.
   return normalizeRoute(data, mode, maxWalkDistance, mode);
+}
+
+// OneMap's geocoder is exact-word picky (e.g. "Aperia Mall" -> 0, "Aperia" -> 4).
+// Build progressively simpler variants so common phrasings still resolve.
+function searchCandidates(q) {
+  const cands = [];
+  const add = (s) => {
+    s = (s || '').trim();
+    if (s.length >= 2 && !cands.includes(s)) cands.push(s);
+  };
+  add(q);
+  const parts = q.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 1) {
+    add(parts[0]);
+    add(parts[parts.length - 1]);
+  }
+  let words = (parts[0] || q).split(/\s+/).filter(Boolean);
+  while (words.length > 1) {
+    words = words.slice(0, -1);
+    add(words.join(' '));
+  }
+  return cands.slice(0, 5);
+}
+
+async function geocodeForgiving(q) {
+  let lastData = null;
+  for (const cand of searchCandidates(q)) {
+    const data = await callOneMap('/api/common/elastic/search', {
+      searchVal: cand,
+      returnGeom: 'Y',
+      getAddrDetails: 'Y',
+      pageNum: 1,
+    });
+    lastData = data;
+    const results = normalizeSearchResult(data);
+    if (results.length) return { matchedQuery: cand, results, lastData };
+  }
+  return { matchedQuery: null, results: [], lastData };
 }
 
 async function handleSearch(req, res, q) {
@@ -228,19 +501,17 @@ async function handleSearch(req, res, q) {
   }
 
   try {
-    const data = await callOneMap('/api/common/elastic/search', {
-      searchVal: q,
-      returnGeom: 'Y',
-      getAddrDetails: 'Y',
-      pageNum: 1,
-    });
-
-    const results = normalizeSearchResult(data);
+    const { matchedQuery, results, lastData } = await geocodeForgiving(q);
     if (!results.length) {
-      return toJson(res, 404, { query: q, error: 'No search result', details: data });
+      return toJson(res, 404, {
+        query: q,
+        error: 'No search result',
+        details: 'Try a simpler term (landmark, road, or MRT station name).',
+        raw: lastData,
+      });
     }
 
-    return toJson(res, 200, { query: q, results: results.slice(0, 5) });
+    return toJson(res, 200, { query: q, matchedQuery, results: results.slice(0, 5) });
   } catch (err) {
     const message = String(err.message || '');
     if (message.includes('401') || message.includes('Unauthorized')) {
@@ -276,24 +547,35 @@ async function handleRoute(req, res, query) {
     mode === 'bus_first' ? ['bus', 'transit', 'rail'] : [mode === 'rail' ? 'rail' : mode];
 
   let route;
+  let lastError = null;
   const modeTried = [];
+  const isNoRoute = (msg) => /No route|not found|404|No bus route/i.test(msg);
 
   for (const routeMode of modeCandidates) {
     modeTried.push(routeMode);
     try {
       route = await callOneMapRoute(startLat, startLng, endLat, endLng, routeMode.toUpperCase(), date, time, maxWalkDistance, maxItineraries);
-      break;
+      if (route) break;
     } catch (err) {
-      const msg = String(err.message || '');
-      if (/(No route found|404|not found|No bus route|No route)/i.test(msg)) {
-        route = null;
-      } else {
-        route = null;
-      }
+      lastError = err;
+      route = null;
+      // "No route" is expected → try the next mode. A real upstream error
+      // (auth, rate limit, network) would recur for every mode, so stop and surface it.
+      if (!isNoRoute(String(err.message || ''))) break;
     }
   }
 
   if (!route) {
+    const msg = String((lastError && lastError.message) || '');
+    if (/401|403|Unauthorized|auth/i.test(msg)) {
+      return toJson(res, 502, { modeTried, error: 'OneMap authorization failed', details: msg });
+    }
+    if (/429|Rate limit/i.test(msg)) {
+      return toJson(res, 429, { modeTried, error: 'OneMap rate limit reached', details: msg });
+    }
+    if (lastError && !isNoRoute(msg)) {
+      return toJson(res, 502, { modeTried, error: 'Upstream routing error', details: msg });
+    }
     return toJson(res, 404, {
       modeTried,
       error: 'No route found',
@@ -301,10 +583,7 @@ async function handleRoute(req, res, query) {
     });
   }
 
-  return toJson(res, 200, {
-    modeTried,
-    route,
-  });
+  return toJson(res, 200, { modeTried, route });
 }
 
 async function handleArrival(req, res, query) {
@@ -321,8 +600,10 @@ async function handleArrival(req, res, query) {
   }
 
   try {
-    const endpoint = `${LTA_BUS_ARRIVAL_URL.replace(/\/$/, '')}/${encodeURIComponent(stopCode)}`;
-    const response = await fetch(endpoint, {
+    // LTA DataMall BusArrivalv2 expects the stop as a ?BusStopCode= query param.
+    const endpoint = new URL(LTA_BUS_ARRIVAL_URL);
+    endpoint.searchParams.set('BusStopCode', stopCode);
+    const response = await fetch(endpoint.toString(), {
       headers: { [LTA_ACCOUNT_KEY_HEADER]: LTA_ACCOUNT_KEY },
     });
     const text = await response.text();
@@ -373,6 +654,9 @@ function routeRequest(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  // Resolve the allowed CORS origin once per request for every later toJson().
+  res._corsOrigin = resolveCorsOrigin(req);
+
   if (!req.url) {
     toJson(res, 400, { error: 'Invalid request' });
     return;
@@ -388,6 +672,21 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Rate-limit the proxied API routes (not /health) per client IP.
+  if (req.url.startsWith('/api/')) {
+    const ip =
+      (req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+      req.socket.remoteAddress ||
+      'unknown';
+    if (rateLimited(ip)) {
+      toJson(res, 429, {
+        error: 'Rate limit reached',
+        details: `Max ${RATE_LIMIT_MAX} requests per ${Math.round(RATE_LIMIT_WINDOW_MS / 1000)}s.`,
+      });
+      return;
+    }
+  }
+
   try {
     routeRequest(req, res);
   } catch (err) {
@@ -395,6 +694,17 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`SGTransit proxy running on http://localhost:${PORT}`);
-});
+// Only start listening when run directly (`node server.js`).
+// When required as a module (tests), export the pure helpers instead.
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`SGTransit proxy running on http://localhost:${PORT}`);
+  });
+}
+
+module.exports = {
+  decodePolyline,
+  normalizeRoute,
+  normalizePtRoute,
+  normalizeSearchResult,
+};

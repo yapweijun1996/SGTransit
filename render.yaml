@@ -14,9 +14,18 @@ services:
         value: https://www.onemap.gov.sg
       - key: LTA_ACCOUNT_KEY_HEADER
         value: AccountKey
-      # Keep secrets as environment variables in Render dashboard:
+      # Per-IP rate limit on /api/* (tune as needed).
+      - key: RATE_LIMIT_MAX
+        value: 60
+      - key: RATE_LIMIT_WINDOW_MS
+        value: 60000
+      # Lock CORS to your frontend origin(s), comma-separated. Set in dashboard,
+      # e.g. https://<user>.github.io  (leave unset to allow all = dev only).
+      - key: ALLOWED_ORIGINS
+        sync: false
+      # Set these SECRETS in the Render dashboard (never commit them):
       # - ONEMAP_API_EMAIL
       # - ONEMAP_API_PASSWORD
-      # - LTA_BUS_ARRIVAL_URL
-      # - LTA_ACCOUNT_KEY
+      # - LTA_BUS_ARRIVAL_URL     (optional, e.g. https://datamall2.mytransport.sg/ltaodataservice/v2/BusArrivalv2)
+      # - LTA_ACCOUNT_KEY         (optional)
     dockerfilePath: server/Dockerfile
