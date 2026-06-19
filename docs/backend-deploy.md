@@ -43,6 +43,21 @@ https://<your-pages-domain>?api=https://<your-render-service>.onrender.com
 
 If you want to avoid `?api=...` every time, set the default backend base directly in `index.html` (section `defaultApiBase`) after deployment.
 
+### Recommended production setting: GitHub repo variable
+
+You can set a repository variable so GitHub Pages deployment automatically injects it into `index.html` during CI:
+
+1. In GitHub repo, go to **Settings → Secrets and variables → Actions → Variables**.
+2. Add variable:
+   - **Name**: `SGTRANSIT_API_BASE`
+   - **Value**: `https://<your-render-service>.onrender.com`
+3. Push to `main` again.
+
+Behavior:
+
+- If set, GitHub Actions replaces `window.__SGTRANSIT_API_BASE__` with this value.
+- If not set, deployment keeps empty default and frontend will continue to use local host fallback or `?api=` override.
+
 ## 4) Health check
 
 Validate service:
